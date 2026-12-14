@@ -1,0 +1,28 @@
+
+# Python environments
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Private configuration
+.env
+.env.*
+!.env.example
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Generated data
+data/*
+!data/.gitkeep
+
+# PlatformIO
+.pio/
+
+# Operating system
+.DS_Store
+Thumbs.db
