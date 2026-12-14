@@ -11,6 +11,8 @@ from backend.database.db import (
     get_medication_logs
 )
 
+initialize_medication_tables()
+
 st.set_page_config(page_title="Medication | Lupus Guard", layout="wide")
 
 initialize_database()

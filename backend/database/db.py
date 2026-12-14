@@ -98,3 +98,81 @@ def get_symptoms(limit=100):
         """, (limit,)).fetchall()
 
     return [dict(row) for row in reversed(rows)]
+def initialize_medication_tables():
+    with get_connection() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS medications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                dosage TEXT,
+                frequency TEXT,
+                notes TEXT,
+                created_at TEXT NOT NULL
+            )
+        """)
+
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS medication_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                medication_id INTEGER NOT NULL,
+                taken_at TEXT NOT NULL,
+                status TEXT NOT NULL,
+                FOREIGN KEY (medication_id)
+                REFERENCES medications(id)
+            )
+        """)
+
+
+def add_medication(name, dosage, frequency, notes=""):
+    with get_connection() as conn:
+        conn.execute("""
+            INSERT INTO medications
+            (name, dosage, frequency, notes, created_at)
+            VALUES (?, ?, ?, ?, ?)
+        """, (
+            name,
+            dosage,
+            frequency,
+            notes,
+            datetime.now().isoformat()
+        ))
+
+
+def get_medications():
+    with get_connection() as conn:
+        rows = conn.execute("""
+            SELECT * FROM medications ORDER BY id DESC
+        """).fetchall()
+
+    return [dict(row) for row in rows]
+
+
+def log_medication(medication_id, status):
+    with get_connection() as conn:
+        conn.execute("""
+            INSERT INTO medication_logs
+            (medication_id, taken_at, status)
+            VALUES (?, ?, ?)
+        """, (
+            medication_id,
+            datetime.now().isoformat(),
+            status
+        ))
+
+
+def get_medication_logs():
+    with get_connection() as conn:
+        rows = conn.execute("""
+            SELECT
+                medication_logs.id,
+                medications.name,
+                medications.dosage,
+                medication_logs.taken_at,
+                medication_logs.status
+            FROM medication_logs
+            JOIN medications
+            ON medications.id = medication_logs.medication_id
+            ORDER BY medication_logs.id DESC
+        """).fetchall()
+
+    return [dict(row) for row in rows]
