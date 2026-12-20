@@ -40,6 +40,13 @@ def initialize_database():
             )
         """)
 
+        existing_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(symptom_entries)").fetchall()
+        }
+        if "transcript" not in existing_columns:
+            conn.execute("ALTER TABLE symptom_entries ADD COLUMN transcript TEXT")
+
 
 def save_reading(reading):
     with get_connection() as conn:
@@ -61,20 +68,21 @@ def save_reading(reading):
         ))
 
 
-def save_symptom(fatigue, joint_pain, skin_symptoms, notes=""):
+def save_symptom(fatigue, joint_pain, skin_symptoms, notes="", transcript=""):
     with get_connection() as conn:
         conn.execute("""
             INSERT INTO symptom_entries (
                 timestamp, fatigue, joint_pain,
-                skin_symptoms, notes
+                skin_symptoms, notes, transcript
             )
-            VALUES (?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?)
         """, (
             datetime.now().isoformat(),
             fatigue,
             joint_pain,
             skin_symptoms,
-            notes
+            notes,
+            transcript
         ))
 
 
