@@ -13,9 +13,12 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from backend.database.db import (
+    get_all_settings,
+    get_due_medications,
     get_readings,
     get_symptoms,
     initialize_database,
+    initialize_medication_tables,
     save_reading,
     save_symptom,
 )
@@ -31,6 +34,8 @@ st.set_page_config(
 )
 
 initialize_database()
+initialize_medication_tables()
+settings = get_all_settings()
 
 
 def inject_styles():
@@ -56,53 +61,31 @@ def inject_styles():
             color: #134e4a !important;
             background: #f0fdfa !important;
         }
-        [data-testid="stSidebar"] [data-testid="stFileUploader"] section {
-            background: rgba(255,255,255,0.08);
-        }
+        [data-testid="stSidebar"] [data-testid="stFileUploader"] section { background: rgba(255,255,255,0.08); }
         .hero {
-            padding: 1.6rem 1.8rem;
-            border-radius: 22px;
+            padding: 1.6rem 1.8rem; border-radius: 22px;
             background: linear-gradient(135deg, #134e4a 0%, #0f766e 45%, #0891b2 100%);
-            color: white;
-            box-shadow: 0 18px 40px rgba(15, 118, 110, 0.18);
-            margin-bottom: 1.2rem;
+            color: white; box-shadow: 0 18px 40px rgba(15, 118, 110, 0.18); margin-bottom: 1.2rem;
         }
         .hero h1 { margin: 0; font-size: 2.2rem; font-weight: 800; color: white; }
         .hero p { margin: 0.35rem 0 0 0; color: rgba(236,254,255,0.92); font-size: 1rem; }
-        .hero-meta {
-            margin-top: 0.9rem; display: inline-block; padding: 0.35rem 0.8rem;
-            border-radius: 999px; background: rgba(255,255,255,0.14);
-            color: #ecfeff; font-size: 0.85rem;
-        }
-        .card {
-            background: rgba(255,255,255,0.88);
-            border: 1px solid rgba(148, 163, 184, 0.18);
-            border-radius: 18px;
-            padding: 1rem 1.1rem;
-            box-shadow: 0 8px 24px rgba(15, 23, 42, 0.04);
-        }
+        .hero-meta { margin-top: 0.9rem; display: inline-block; padding: 0.35rem 0.8rem; border-radius: 999px; background: rgba(255,255,255,0.14); color: #ecfeff; font-size: 0.85rem; }
+        .card { background: rgba(255,255,255,0.88); border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 18px; padding: 1rem 1.1rem; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.04); }
         .metric-label { color: #64748b; font-size: 0.82rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
         .metric-value { color: #0f172a; font-size: 1.9rem; font-weight: 800; margin: 0.2rem 0; }
         .metric-unit { color: #0f766e; font-size: 0.85rem; font-weight: 600; }
         .section-title { font-size: 1.2rem; font-weight: 800; color: #134e4a; margin: 0.2rem 0 0.2rem 0; }
         .section-sub { color: #64748b; margin-bottom: 0.8rem; font-size: 0.95rem; }
-        .status-pill {
-            display: inline-block; padding: 0.45rem 0.9rem; border-radius: 999px;
-            font-weight: 700; font-size: 0.9rem; margin: 0.2rem 0 0.8rem 0;
-        }
+        .status-pill { display: inline-block; padding: 0.45rem 0.9rem; border-radius: 999px; font-weight: 700; font-size: 0.9rem; margin: 0.2rem 0 0.8rem 0; }
         .status-ok { background: #dcfce7; color: #166534; }
         .status-review { background: #fef3c7; color: #92400e; }
         .status-warn { background: #fee2e2; color: #991b1b; }
         .small-note { color: #64748b; font-size: 0.86rem; }
-        div.stButton > button {
-            border-radius: 12px; font-weight: 700; border: none;
-            background: linear-gradient(135deg, #0f766e, #0891b2); color: white;
-            padding: 0.6rem 1rem;
-        }
+        .action-item { padding: 0.7rem 0; border-bottom: 1px solid #e2e8f0; }
+        .action-item:last-child { border-bottom: none; }
+        div.stButton > button { border-radius: 12px; font-weight: 700; border: none; background: linear-gradient(135deg, #0f766e, #0891b2); color: white; padding: 0.6rem 1rem; }
         div.stButton > button:hover { opacity: 0.95; color: white; }
-        [data-testid="stSidebar"] div.stButton > button {
-            background: #ecfeff; color: #115e59 !important;
-        }
+        [data-testid="stSidebar"] div.stButton > button { background: #ecfeff; color: #115e59 !important; }
         </style>
         """,
         unsafe_allow_html=True,
@@ -113,31 +96,20 @@ def load_history():
     records = get_readings(limit=5000)
     if records:
         df = pd.DataFrame(records)
-        df = df.rename(
-            columns={
-                "timestamp": "Time",
-                "heart_rate": "Heart Rate",
-                "hrv": "HRV",
-                "skin_temperature": "Temperature",
-                "uv_index": "UV",
-                "activity": "Activity",
-            }
-        )
+        df = df.rename(columns={"timestamp": "Time", "heart_rate": "Heart Rate", "hrv": "HRV", "skin_temperature": "Temperature", "uv_index": "UV", "activity": "Activity"})
         df["Time"] = pd.to_datetime(df["Time"])
         return df
 
     np.random.seed(42)
     hours = pd.date_range(end=datetime.now(), periods=24, freq="h")
-    df = pd.DataFrame(
-        {
-            "Time": hours,
-            "Heart Rate": np.random.normal(75, 7, 24),
-            "HRV": np.random.normal(48, 6, 24),
-            "Temperature": np.random.normal(36.7, 0.2, 24),
-            "UV": np.random.uniform(0, 8, 24),
-            "Activity": np.random.randint(500, 5000, 24),
-        }
-    )
+    df = pd.DataFrame({
+        "Time": hours,
+        "Heart Rate": np.random.normal(75, 7, 24),
+        "HRV": np.random.normal(48, 6, 24),
+        "Temperature": np.random.normal(36.7, 0.2, 24),
+        "UV": np.random.uniform(0, 8, 24),
+        "Activity": np.random.randint(500, 5000, 24),
+    })
     for _, reading in df.iterrows():
         save_reading(reading)
     return df
@@ -159,6 +131,9 @@ if "history" not in st.session_state:
 history = st.session_state.history
 latest = history.iloc[-1]
 
+# Care actions: due meds
+reminder_window = int(float(settings.get("reminder_window_minutes", 60)))
+due_meds = get_due_medications(window_minutes=reminder_window)
 
 with st.sidebar:
     st.markdown("## Lupus Guard")
@@ -213,6 +188,11 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+# Care action notifications
+if due_meds:
+    names = ", ".join(m["name"] for m in due_meds[:4])
+    st.warning(f"Medication reminder: due now/soon — {names}. Go to the Medication page to record a dose.")
+
 top_left, top_right = st.columns([3, 1])
 with top_left:
     st.markdown('<div class="section-title">Live sensor overview</div>', unsafe_allow_html=True)
@@ -233,23 +213,17 @@ with top_right:
         st.rerun()
 
 metrics = [
-    ("Heart Rate", latest["Heart Rate"], "BPM", "❤️"),
-    ("HRV", latest["HRV"], "ms", "📈"),
-    ("Skin Temperature", latest["Temperature"], "°C", "🌡️"),
-    ("UV Exposure", latest["UV"], "UV index", "☀️"),
-    ("Activity", latest["Activity"], "steps", "👣"),
+    ("Heart Rate", latest["Heart Rate"], "BPM"),
+    ("HRV", latest["HRV"], "ms"),
+    ("Skin Temperature", latest["Temperature"], "°C"),
+    ("UV Exposure", latest["UV"], "UV index"),
+    ("Activity", latest["Activity"], "steps"),
 ]
 cols = st.columns(5)
-for col, (label, value, unit, icon) in zip(cols, metrics):
+for col, (label, value, unit) in zip(cols, metrics):
     with col:
         st.markdown(
-            f"""
-            <div class="card">
-                <div class="metric-label">{icon} {label}</div>
-                <div class="metric-value">{value:.1f}</div>
-                <div class="metric-unit">{unit}</div>
-            </div>
-            """,
+            f"""<div class="card"><div class="metric-label">{label}</div><div class="metric-value">{value:.1f}</div><div class="metric-unit">{unit}</div></div>""",
             unsafe_allow_html=True,
         )
 
@@ -264,12 +238,9 @@ with main_left:
     baseline = None
     if len(history) > 1:
         previous = history.iloc[:-1]
-        baseline = {
-            "HRV": float(previous["HRV"].mean()),
-            "Temperature": float(previous["Temperature"].mean()),
-        }
+        baseline = {"HRV": float(previous["HRV"].mean()), "Temperature": float(previous["Temperature"].mean())}
 
-    monitoring_result = evaluate_reading(latest.to_dict(), baseline)
+    monitoring_result = evaluate_reading(latest.to_dict(), baseline, settings=settings)
     status = monitoring_result["status"]
     st.markdown(f'<span class="status-pill {status_class(status)}">{status}</span>', unsafe_allow_html=True)
 
@@ -286,65 +257,62 @@ with main_left:
     for observation in monitoring_result["observations"]:
         st.caption(observation)
 
-    st.markdown(
-        '<div class="small-note">Prototype monitoring only. Thresholds are not clinically validated and cannot diagnose or predict lupus flares.</div>',
-        unsafe_allow_html=True,
-    )
+    st.markdown('<div class="small-note">Prototype monitoring only. Thresholds are configurable in Insights and are not clinically validated.</div>', unsafe_allow_html=True)
     st.markdown('</div>', unsafe_allow_html=True)
 
 with main_right:
     st.markdown('<div class="card">', unsafe_allow_html=True)
-    st.markdown('<div class="section-title">Personal baseline</div>', unsafe_allow_html=True)
-    st.markdown('<div class="section-sub">Average from previous readings (used for comparison).</div>', unsafe_allow_html=True)
-    if baseline:
-        b1, b2 = st.columns(2)
-        b1.metric("Avg HRV", f"{baseline['HRV']:.1f} ms")
-        b2.metric("Avg Temp", f"{baseline['Temperature']:.2f} °C")
+    st.markdown('<div class="section-title">Care actions</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-sub">Reminders and suggested next steps.</div>', unsafe_allow_html=True)
+    if due_meds:
+        for med in due_meds:
+            st.markdown(f"<div class='action-item'><strong>{med['name']}</strong><br><span class='small-note'>Due around {med['due_at']} · {med.get('dosage') or 'Dose not specified'}</span></div>", unsafe_allow_html=True)
+        st.caption("Mark doses in the Medication page.")
     else:
-        st.info("Baseline will appear after more readings are collected.")
-    st.markdown('<div class="section-title" style="margin-top:0.6rem;">Quick summary</div>', unsafe_allow_html=True)
-    recent = history.tail(24)
-    s1, s2 = st.columns(2)
-    s1.metric("24-reading avg HR", f"{recent['Heart Rate'].mean():.1f} BPM")
-    s2.metric("24-reading max UV", f"{recent['UV'].max():.1f}")
+        st.success("No medication reminders due right now.")
+
+    actions = []
+    for alert in monitoring_result.get("alerts", []):
+        if alert["category"] == "UV exposure":
+            actions.append("High UV detected: use sun protection and limit direct exposure.")
+        elif alert["category"] == "Heart rate":
+            actions.append("Heart rate is above your threshold: rest and recheck.")
+        elif alert["category"] == "HRV":
+            actions.append("HRV is below baseline: consider rest and hydration.")
+        elif alert["category"] == "Temperature":
+            actions.append("Temperature is above baseline: monitor how you feel and log symptoms.")
+    if actions:
+        st.markdown("**Suggested now**")
+        for a in actions[:4]:
+            st.write(f"- {a}")
+    st.markdown('<div class="small-note">See the Insights page for trends, correlations, and report export.</div>', unsafe_allow_html=True)
     st.markdown('</div>', unsafe_allow_html=True)
+
+st.write("")
+st.markdown('<div class="card">', unsafe_allow_html=True)
+st.markdown('<div class="section-title">Personal baseline & quick summary</div>', unsafe_allow_html=True)
+b1, b2, b3, b4 = st.columns(4)
+if baseline:
+    b1.metric("Avg HRV baseline", f"{baseline['HRV']:.1f} ms")
+    b2.metric("Avg temp baseline", f"{baseline['Temperature']:.2f} °C")
+else:
+    b1.metric("Avg HRV baseline", "n/a")
+    b2.metric("Avg temp baseline", "n/a")
+recent = history.tail(24)
+b3.metric("24-reading avg HR", f"{recent['Heart Rate'].mean():.1f} BPM")
+b4.metric("24-reading max UV", f"{recent['UV'].max():.1f}")
+st.markdown('</div>', unsafe_allow_html=True)
 
 st.write("")
 st.markdown('<div class="card">', unsafe_allow_html=True)
 st.markdown('<div class="section-title">Historical trends</div>', unsafe_allow_html=True)
 st.markdown('<div class="section-sub">Track how readings change over time.</div>', unsafe_allow_html=True)
-
-chart_options = {
-    "Heart Rate": ("BPM", "#0f766e"),
-    "HRV": ("ms", "#0891b2"),
-    "Temperature": ("°C", "#7c3aed"),
-    "UV": ("UV index", "#f59e0b"),
-    "Activity": ("steps", "#2563eb"),
-}
+chart_options = {"Heart Rate": ("BPM", "#0f766e"), "HRV": ("ms", "#0891b2"), "Temperature": ("°C", "#7c3aed"), "UV": ("UV index", "#f59e0b"), "Activity": ("steps", "#2563eb")}
 selected = st.selectbox("Choose a measurement", list(chart_options.keys()))
 unit, color = chart_options[selected]
 fig = go.Figure()
-fig.add_trace(
-    go.Scatter(
-        x=history["Time"],
-        y=history[selected],
-        mode="lines+markers",
-        name=selected,
-        line=dict(color=color, width=3),
-        marker=dict(size=6, color=color),
-        fill="tozeroy",
-        fillcolor="rgba(15,118,110,0.08)",
-    )
-)
-fig.update_layout(
-    height=360,
-    template="plotly_white",
-    margin=dict(l=20, r=20, t=20, b=20),
-    xaxis_title="Time",
-    yaxis_title=unit,
-    paper_bgcolor="rgba(0,0,0,0)",
-    plot_bgcolor="rgba(0,0,0,0)",
-)
+fig.add_trace(go.Scatter(x=history["Time"], y=history[selected], mode="lines+markers", name=selected, line=dict(color=color, width=3), marker=dict(size=6, color=color), fill="tozeroy", fillcolor="rgba(15,118,110,0.08)"))
+fig.update_layout(height=360, template="plotly_white", margin=dict(l=20, r=20, t=20, b=20), xaxis_title="Time", yaxis_title=unit, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
 st.plotly_chart(fig, use_container_width=True)
 st.markdown('</div>', unsafe_allow_html=True)
 
@@ -362,12 +330,4 @@ else:
     st.info("No symptom records have been saved yet.")
 st.markdown('</div>', unsafe_allow_html=True)
 
-st.markdown(
-    """
-    <div style="margin-top:1rem; padding: 0.2rem 0.2rem; color:#64748b; font-size:0.86rem;">
-        <strong>Lupus Guard</strong> · Software prototype · Simulated sensor data · For monitoring and awareness only, not medical diagnosis.
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
+st.markdown("""<div style="margin-top:1rem; padding: 0.2rem 0.2rem; color:#64748b; font-size:0.86rem;"><strong>Lupus Guard</strong> · Software prototype · Simulated sensor data · For monitoring and awareness only, not medical diagnosis.</div>""", unsafe_allow_html=True)
