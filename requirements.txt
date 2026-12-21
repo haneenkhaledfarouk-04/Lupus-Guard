@@ -2,4 +2,5 @@
 pandas
 numpy
 plotly
-faster-whisper
+faster-whisper==1.2.1
+av==18.1.1

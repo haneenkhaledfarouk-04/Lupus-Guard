@@ -65,6 +65,13 @@ def initialize_database():
                 (key, value),
             )
 
+        existing_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(symptom_entries)").fetchall()
+        }
+        if "transcript" not in existing_columns:
+            conn.execute("ALTER TABLE symptom_entries ADD COLUMN transcript TEXT")
+
 
 def save_reading(reading):
     with get_connection() as conn:
