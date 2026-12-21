@@ -1,14 +1,11 @@
 import csv
 import queue
-import random
 import threading
 import time
 from datetime import datetime
 from typing import Any, Optional
 
 ARDUINO_SOURCE = "arduino"
-DEMO_SOURCE = "demo_real_format"
-REPLAY_SOURCE = "csv_replay"
 
 SERIAL_FIELDS = ["timestamp", "heart_rate", "hrv", "temperature", "uv", "activity", "alert"]
 
@@ -87,20 +84,6 @@ def reading_to_app_row(row: dict, source: str = ARDUINO_SOURCE) -> dict:
         "device_alert": row.get("alert"),
     }
 
-
-def simulate_real_reading(previous: Optional[dict] = None, source: str = DEMO_SOURCE) -> dict:
-    previous_activity = int(previous.get("Activity", 0)) if previous else random.randint(1200, 4200)
-    activity = previous_activity + random.randint(4, 40)
-    return {
-        "Time": datetime.now(),
-        "Heart Rate": round(_clamp(random.gauss(76, 5), 55, 112), 1),
-        "HRV": round(_clamp(random.gauss(46, 7), 18, 82), 1),
-        "Temperature": round(_clamp(random.gauss(36.8, 0.25), 35.8, 38.1), 2),
-        "UV": round(_clamp(random.uniform(0, 9), 0, 11), 1),
-        "Activity": activity,
-        "source": source,
-        "device_alert": None,
-    }
 
 
 def list_serial_ports() -> list[str]:

@@ -11,7 +11,6 @@ from hardware.serial_reader import (
     parse_csv_text,
     parse_serial_line,
     reading_to_app_row,
-    simulate_real_reading,
 )
 from monitoring.voice_assistant import (
     extract_symptom_scores,
@@ -47,11 +46,6 @@ def test_reading_to_app_row():
     assert app_row["source"] == "arduino"
     assert app_row["device_alert"] == 1
 
-
-def test_demo_reading_is_labelled():
-    reading = simulate_real_reading()
-    assert reading["source"] == "demo_real_format"
-    assert 55 <= reading["Heart Rate"] <= 112
 
 
 def test_extract_symptom_scores():
@@ -124,7 +118,6 @@ if __name__ == "__main__":
     test_header_is_ignored()
     test_parse_csv_text()
     test_reading_to_app_row()
-    test_demo_reading_is_labelled()
     test_extract_symptom_scores()
     test_urgent_phrase_detection()
     test_generate_recommendation()

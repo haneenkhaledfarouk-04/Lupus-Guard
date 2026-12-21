@@ -5,7 +5,7 @@ Lupus Guard is a prototype health-monitoring system for lupus awareness. It comb
 > **Disclaimer:** This project is for monitoring/awareness only. It is not a medical device and does not provide diagnosis.
 
 ## Software (Dashboard)
-- Live Arduino serial sensor readings via USB, plus clearly labelled demo and CSV-replay readings
+- Live Arduino sensor readings over USB serial (real data from the wearable)
 - Explainable rule-based monitoring alerts and care-action suggestions
 - Symptom check-in with voice-to-text (Whisper `small` via `faster-whisper`) saved to database
 - Voice assistant that extracts symptom severity and replies with spoken, safety-aware recommendations
@@ -19,15 +19,18 @@ pip install -r requirements.txt
 streamlit run dashboard/app.py
 ```
 
-### Arduino serial data
-The Mega prints one CSV row every 5 seconds at 115200 baud:
+### Arduino connection (laptop)
+1. Flash `firmware/lupus_guard_mega/lupus.ino` to the Arduino Mega 2560 (Arduino IDE / PlatformIO).
+2. Connect the Mega to the laptop via USB.
+3. In the dashboard sidebar, select the COM port and baud `115200`, click **Connect Arduino**.
+4. Use **Read latest serial data** or enable auto-refresh to save real sensor readings.
+
+The Mega prints one real CSV row every 5 seconds at 115200 baud:
 
 ```text
 timestamp,heart_rate,hrv,temperature_c,uv_index,activity,alert
 2026-12-21T10:15:00,78,44.0,36.82,3.21,128,0
 ```
-
-In the dashboard sidebar, choose the COM port and baud rate, connect, then either wait with auto-refresh or press **Read latest serial data**. The dashboard labels each saved row as `arduino`, `demo_real_format`, or `csv_replay`.
 
 Notes: the first voice transcription downloads the Whisper `small` model; voice recording requires a Streamlit version that supports `st.audio_input`. Voice replies use `pyttsx3` (offline TTS) and fall back gracefully if unavailable.
 

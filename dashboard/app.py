@@ -25,14 +25,11 @@ from backend.database.db import (
 )
 from hardware.serial_reader import (
     ARDUINO_SOURCE,
-    DEMO_SOURCE,
-    REPLAY_SOURCE,
     SerialReader,
     list_serial_ports,
     parse_csv_text,
     read_single_line,
     reading_to_app_row,
-    simulate_real_reading,
 )
 from monitoring.monitoring_engine import evaluate_reading, evaluate_symptoms
 from monitoring.speech_to_text import transcribe_audio
@@ -498,20 +495,17 @@ with st.sidebar:
         value=bool(st.session_state.get("auto_refresh", False)),
     )
 
-    if st.button("Add real-format demo reading", use_container_width=True):
-        add_reading(simulate_real_reading(latest), DEMO_SOURCE)
-        st.success("Demo reading saved and labelled as demo.")
-        st.rerun()
+    st.caption("Real data only: readings come from the Arduino over USB serial.")
 
-    replay = st.file_uploader("Replay Arduino CSV", type=["csv", "txt"])
-    if replay is not None and st.button("Import replay CSV", use_container_width=True):
+    replay = st.file_uploader("Import Arduino CSV log (optional)", type=["csv", "txt"])
+    if replay is not None and st.button("Import CSV log", use_container_width=True):
         rows = parse_csv_text(replay.getvalue().decode("utf-8", errors="ignore"))
         if not rows:
             st.warning("No valid CSV rows found. Expected: timestamp,hr,hrv,temp,uv,activity,alert")
         else:
             for row in rows:
-                add_reading(reading_to_app_row(row, REPLAY_SOURCE), REPLAY_SOURCE, row.get("alert"))
-            st.success(f"Imported {len(rows)} row(s) as replay data.")
+                add_reading(reading_to_app_row(row, ARDUINO_SOURCE), ARDUINO_SOURCE, row.get("alert"))
+            st.success(f"Imported {len(rows)} real row(s) from CSV log.")
             st.rerun()
 
     st.divider()
@@ -644,8 +638,7 @@ with top_right:
                 add_reading(reading_to_app_row(row, ARDUINO_SOURCE), ARDUINO_SOURCE, row.get("alert"))
             st.rerun()
         else:
-            add_reading(simulate_real_reading(latest), DEMO_SOURCE)
-            st.rerun()
+            st.info("No new Arduino data. Make sure the device is connected and sending.")
 
 if latest is None:
     st.info("No readings yet. Connect the Arduino or add a real-format demo reading in the sidebar.")
