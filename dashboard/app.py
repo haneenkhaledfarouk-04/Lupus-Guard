@@ -1,6 +1,6 @@
-﻿
-import pathlib
+﻿import pathlib
 import sys
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -8,25 +8,39 @@ if str(ROOT) not in sys.path:
 
 from datetime import datetime
 
-import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
 from backend.database.db import (
+    get_all_settings,
+    get_due_medications,
     get_readings,
     get_symptoms,
     initialize_database,
+    initialize_medication_tables,
     save_reading,
     save_symptom,
+    set_setting,
+)
+from hardware.serial_reader import (
+    ARDUINO_SOURCE,
+    DEMO_SOURCE,
+    REPLAY_SOURCE,
+    SerialReader,
+    list_serial_ports,
+    parse_csv_text,
+    read_single_line,
+    reading_to_app_row,
+    simulate_real_reading,
 )
 from monitoring.monitoring_engine import evaluate_reading, evaluate_symptoms
 from monitoring.speech_to_text import transcribe_audio
+from monitoring.tts import synthesize_speech
+from monitoring.voice_assistant import format_reply, generate_recommendation
 
+HISTORY_COLUMNS = ["Time", "Heart Rate", "HRV", "Temperature", "UV", "Activity", "source", "device_alert"]
 
-# --------------------------------------------------
-# PAGE CONFIGURATION
-# --------------------------------------------------
 
 st.set_page_config(
     page_title="Lupus Guard",
@@ -36,11 +50,9 @@ st.set_page_config(
 )
 
 initialize_database()
+initialize_medication_tables()
+settings = get_all_settings()
 
-
-# --------------------------------------------------
-# CUSTOM STYLING
-# --------------------------------------------------
 
 def inject_styles():
     st.markdown(
@@ -57,8 +69,6 @@ def inject_styles():
             font-family: 'Manrope', sans-serif;
         }
 
-        /* Main background */
-
         .stApp {
             background:
                 radial-gradient(circle at top left, rgba(186, 230, 253, 0.55), transparent 28%),
@@ -72,8 +82,6 @@ def inject_styles():
             max-width: 1400px;
         }
 
-        /* Top Streamlit header */
-
         [data-testid="stHeader"] {
             background: rgba(247, 251, 255, 0.95);
         }
@@ -86,8 +94,6 @@ def inject_styles():
             color: #134e4a !important;
         }
 
-        /* Sidebar */
-
         [data-testid="stSidebar"] {
             background: linear-gradient(180deg, #0f766e 0%, #115e59 100%);
             border-right: 1px solid rgba(255,255,255,0.08);
@@ -96,8 +102,6 @@ def inject_styles():
         [data-testid="stSidebar"] * {
             color: #ecfeff !important;
         }
-
-        /* Sidebar text inputs */
 
         [data-testid="stSidebar"] .stTextArea textarea,
         [data-testid="stSidebar"] [data-baseweb="input"] input {
@@ -113,8 +117,6 @@ def inject_styles():
             -webkit-text-fill-color: #64748b !important;
             opacity: 1 !important;
         }
-
-        /* Sidebar buttons */
 
         [data-testid="stSidebar"] div.stButton > button {
             background: #ecfeff !important;
@@ -137,13 +139,9 @@ def inject_styles():
             border: none !important;
         }
 
-        /* Sidebar sliders */
-
         [data-testid="stSidebar"] [data-testid="stSlider"] {
             padding-bottom: 0.4rem;
         }
-
-        /* Audio recorder */
 
         [data-testid="stSidebar"] [data-testid="stAudioInput"] {
             background: #f0fdfa !important;
@@ -155,8 +153,6 @@ def inject_styles():
         [data-testid="stSidebar"] [data-testid="stAudioInput"] * {
             color: #134e4a !important;
         }
-
-        /* Hero section */
 
         .hero {
             padding: 1.6rem 1.8rem;
@@ -195,8 +191,6 @@ def inject_styles():
             font-size: 0.85rem;
         }
 
-        /* Metric cards */
-
         .card {
             background: rgba(255,255,255,0.92);
             border: 1px solid rgba(148, 163, 184, 0.22);
@@ -226,8 +220,6 @@ def inject_styles():
             font-weight: 600;
         }
 
-        /* Section headings */
-
         .section-title {
             font-size: 1.2rem;
             font-weight: 800;
@@ -240,8 +232,6 @@ def inject_styles():
             margin-bottom: 0.8rem;
             font-size: 0.95rem;
         }
-
-        /* Status indicators */
 
         .status-pill {
             display: inline-block;
@@ -272,8 +262,6 @@ def inject_styles():
             font-size: 0.86rem;
         }
 
-        /* Streamlit bordered containers */
-
         [data-testid="stVerticalBlockBorderWrapper"] {
             background: rgba(255,255,255,0.94);
             border: 1px solid rgba(148,163,184,0.22) !important;
@@ -281,8 +269,6 @@ def inject_styles():
             box-shadow: 0 8px 24px rgba(15,23,42,0.04);
             padding: 0.4rem;
         }
-
-        /* Main buttons */
 
         div.stButton > button {
             border-radius: 12px !important;
@@ -302,8 +288,6 @@ def inject_styles():
             opacity: 0.95;
         }
 
-        /* Main text area */
-
         .stTextArea textarea {
             background: #ffffff !important;
             color: #134e4a !important;
@@ -316,14 +300,10 @@ def inject_styles():
             opacity: 1 !important;
         }
 
-        /* Select boxes */
-
         [data-baseweb="select"] > div {
             background-color: #ffffff;
             border-radius: 10px;
         }
-
-        /* Native Streamlit metrics */
 
         [data-testid="stMetric"] {
             background: #f8fffe;
@@ -349,8 +329,6 @@ def inject_styles():
             color: #0f766e !important;
         }
 
-        /* Dataframes */
-
         [data-testid="stDataFrame"] {
             border: 1px solid #e2e8f0;
             border-radius: 12px;
@@ -363,576 +341,524 @@ def inject_styles():
     )
 
 
-# --------------------------------------------------
-# LOAD SENSOR HISTORY
-# --------------------------------------------------
-
 def load_history():
-
     records = get_readings(limit=5000)
+    if not records:
+        return pd.DataFrame(columns=HISTORY_COLUMNS)
 
-    if records:
-        df = pd.DataFrame(records)
-
-        df = df.rename(
-            columns={
-                "timestamp": "Time",
-                "heart_rate": "Heart Rate",
-                "hrv": "HRV",
-                "skin_temperature": "Temperature",
-                "uv_index": "UV",
-                "activity": "Activity",
-            }
-        )
-
-        df["Time"] = pd.to_datetime(df["Time"])
-
-        return df
-
-    # Generate sample data if the database is empty.
-    # These are simulated readings, not real wearable measurements.
-
-    np.random.seed(42)
-
-    hours = pd.date_range(
-        end=datetime.now(),
-        periods=24,
-        freq="h",
-    )
-
-    df = pd.DataFrame(
-        {
-            "Time": hours,
-            "Heart Rate": np.random.normal(75, 7, 24),
-            "HRV": np.random.normal(48, 6, 24),
-            "Temperature": np.random.normal(36.7, 0.2, 24),
-            "UV": np.random.uniform(0, 8, 24),
-            "Activity": np.random.randint(500, 5000, 24),
+    df = pd.DataFrame(records)
+    df = df.rename(
+        columns={
+            "timestamp": "Time",
+            "heart_rate": "Heart Rate",
+            "hrv": "HRV",
+            "skin_temperature": "Temperature",
+            "uv_index": "UV",
+            "activity": "Activity",
         }
     )
+    for column in ["source", "device_alert"]:
+        if column not in df.columns:
+            df[column] = "unknown" if column == "source" else None
+    df["Time"] = pd.to_datetime(df["Time"], errors="coerce")
+    df = df.dropna(subset=["Time"])
+    return df[HISTORY_COLUMNS].sort_values("Time").reset_index(drop=True)
 
-    for _, reading in df.iterrows():
-        save_reading(reading)
 
-    return df
+def add_reading(row, source, device_alert=None):
+    save_reading(row, source=source, device_alert=device_alert)
+    incoming = pd.DataFrame([row])
+    for column in HISTORY_COLUMNS:
+        if column not in incoming.columns:
+            incoming[column] = None
+    current = st.session_state.get("history", pd.DataFrame(columns=HISTORY_COLUMNS))
+    st.session_state.history = pd.concat([current, incoming], ignore_index=True)[HISTORY_COLUMNS]
 
 
-# --------------------------------------------------
-# STATUS STYLE HELPER
-# --------------------------------------------------
+def get_reader():
+    reader = st.session_state.get("serial_reader")
+    if reader is None:
+        reader = SerialReader(
+            settings.get("serial_port", "") or "",
+            int(float(settings.get("baud_rate", "115200") or 115200)),
+        )
+        st.session_state.serial_reader = reader
+    return reader
+
 
 def status_class(status):
-
     if status in ["Attention", "Data quality issue"]:
         return "status-warn"
-
     if status == "Review":
         return "status-review"
-
     return "status-ok"
 
 
-# --------------------------------------------------
-# INITIALIZE DASHBOARD
-# --------------------------------------------------
-
 inject_styles()
+
+reader = get_reader()
+if reader.status == "connected":
+    new_rows = reader.drain(limit=200)
+    if new_rows:
+        for row in new_rows:
+            add_reading(reading_to_app_row(row, ARDUINO_SOURCE), ARDUINO_SOURCE, row.get("alert"))
+        st.rerun()
+    elif st.session_state.get("auto_refresh"):
+        time.sleep(0.8)
+        st.rerun()
 
 if "history" not in st.session_state:
     st.session_state.history = load_history()
 
 history = st.session_state.history
+latest = history.iloc[-1].to_dict() if not history.empty else None
+baseline = None
+if len(history) > 1:
+    previous = history.iloc[:-1]
+    baseline = {
+        "HRV": float(previous["HRV"].mean()),
+        "Temperature": float(previous["Temperature"].mean()),
+    }
+monitoring_result = evaluate_reading(latest, baseline, settings=settings) if latest else None
 
-# Keep readings in chronological order.
-history = history.sort_values("Time").reset_index(drop=True)
-st.session_state.history = history
-
-latest = history.iloc[-1]
-
-
-# --------------------------------------------------
-# SIDEBAR: SYMPTOM CHECK-IN
-# --------------------------------------------------
+reminder_window = int(float(settings.get("reminder_window_minutes", 60)))
+due_meds = get_due_medications(window_minutes=reminder_window)
 
 with st.sidebar:
-
     st.markdown("## Lupus Guard")
     st.caption("Personal health monitoring prototype")
 
     st.divider()
 
-    st.markdown("### Symptom check-in")
+    st.markdown("### Device connection")
 
-    fatigue = st.slider(
-        "Fatigue",
-        0,
-        10,
-        2,
-    )
-
-    joint_pain = st.slider(
-        "Joint pain",
-        0,
-        10,
-        1,
-    )
-
-    skin_symptoms = st.slider(
-        "Skin symptoms",
-        0,
-        10,
-        1,
-    )
-
-    st.markdown("**Describe symptoms by voice**")
-
-    audio_input = getattr(st, "audio_input", None)
-
-    voice_note = (
-        audio_input("Record a short voice note")
-        if audio_input
-        else None
-    )
-
-    if audio_input is None:
-        st.info(
-            "Voice input needs a newer Streamlit version. "
-            "You can still type notes below."
+    ports = list_serial_ports()
+    configured_port = settings.get("serial_port", "") or ""
+    if ports:
+        port_options = ports if configured_port in ports else [configured_port or ports[0]] + ports
+        selected_port = st.selectbox("Serial port", port_options, index=0)
+    else:
+        selected_port = st.text_input(
+            "Serial port",
+            value=configured_port,
+            placeholder="COM3 or /dev/ttyUSB0",
         )
 
-    transcript = st.session_state.get(
-        "symptom_transcript",
-        "",
+    baud_rate = st.number_input(
+        "Baud rate",
+        min_value=9600,
+        max_value=500000,
+        value=int(float(settings.get("baud_rate", "115200") or 115200)),
+        step=9600,
     )
 
-    if voice_note is not None:
+    if st.button("Connect Arduino", use_container_width=True):
+        if not selected_port:
+            st.error("Choose or enter a serial port first.")
+        else:
+            set_setting("serial_port", selected_port)
+            set_setting("baud_rate", baud_rate)
+            reader = SerialReader(selected_port, baud_rate)
+            st.session_state.serial_reader = reader
+            if reader.start():
+                st.success(f"Connected to {selected_port}.")
+            else:
+                st.error(f"Connection failed: {reader.last_error}")
 
-        if st.button(
-            "Transcribe voice note",
-            use_container_width=True,
-        ):
+    if st.button("Disconnect Arduino", use_container_width=True):
+        reader.stop()
+        st.session_state.auto_refresh = False
+        st.success("Disconnected.")
 
-            try:
-                with st.spinner("Transcribing voice note..."):
+    st.caption(f"Serial status: {reader.status}")
+    if reader.last_error:
+        st.caption(f"Last error: {reader.last_error}")
 
-                    transcript = transcribe_audio(
-                        voice_note.getvalue(),
-                        suffix=".wav",
-                    )
+    if st.button("Read latest serial data", use_container_width=True):
+        rows = reader.drain(limit=200)
+        if not rows:
+            st.info("No buffered serial rows yet.")
+        else:
+            for row in rows:
+                add_reading(reading_to_app_row(row, ARDUINO_SOURCE), ARDUINO_SOURCE, row.get("alert"))
+            st.success(f"Saved {len(rows)} Arduino row(s).")
+            st.rerun()
 
-                st.session_state["symptom_transcript"] = transcript
+    if st.button("Read one serial line", use_container_width=True):
+        row = read_single_line(selected_port, baud_rate)
+        if row is None:
+            st.warning("No valid Arduino line received. Check port, baud rate, and CSV output.")
+        else:
+            add_reading(reading_to_app_row(row, ARDUINO_SOURCE), ARDUINO_SOURCE, row.get("alert"))
+            st.success("Arduino reading saved.")
+            st.rerun()
 
-                if transcript:
-                    st.success("Voice note transcribed.")
-                else:
-                    st.warning("No speech detected.")
+    st.session_state.auto_refresh = st.checkbox(
+        "Auto-refresh while connected",
+        value=bool(st.session_state.get("auto_refresh", False)),
+    )
 
-            except Exception as exc:
-                st.error(f"Transcription failed: {exc}")
+    if st.button("Add real-format demo reading", use_container_width=True):
+        add_reading(simulate_real_reading(latest), DEMO_SOURCE)
+        st.success("Demo reading saved and labelled as demo.")
+        st.rerun()
 
-    if transcript:
-        st.markdown("**Transcript (saved with entry)**")
-        st.write(transcript)
+    replay = st.file_uploader("Replay Arduino CSV", type=["csv", "txt"])
+    if replay is not None and st.button("Import replay CSV", use_container_width=True):
+        rows = parse_csv_text(replay.getvalue().decode("utf-8", errors="ignore"))
+        if not rows:
+            st.warning("No valid CSV rows found. Expected: timestamp,hr,hrv,temp,uv,activity,alert")
+        else:
+            for row in rows:
+                add_reading(reading_to_app_row(row, REPLAY_SOURCE), REPLAY_SOURCE, row.get("alert"))
+            st.success(f"Imported {len(rows)} row(s) as replay data.")
+            st.rerun()
+
+    st.divider()
+
+    st.markdown("### Symptom check-in")
+
+    audio_input = getattr(st, "audio_input", None)
+    voice_note = audio_input("Record a short voice note") if audio_input else None
+    if audio_input is None:
+        st.info("Voice input needs a newer Streamlit version. You can still type notes below.")
+
+    transcript = st.session_state.get("symptom_transcript", "")
+
+    if voice_note is not None and st.button("Transcribe voice note", use_container_width=True):
+        try:
+            with st.spinner("Transcribing with Whisper (small)..."):
+                transcript = transcribe_audio(voice_note.getvalue(), suffix=".wav")
+            st.session_state["symptom_transcript"] = transcript
+            if transcript:
+                st.success("Voice note transcribed.")
+            else:
+                st.warning("No speech detected.")
+        except Exception as exc:
+            st.error(f"Transcription failed: {exc}")
+
+    transcript = st.text_area(
+        "Voice transcript",
+        value=transcript,
+        key="transcript_editor",
+        placeholder="Example: my joints hurt badly and I feel very tired",
+    )
+    st.session_state["symptom_transcript"] = transcript
+
+    if st.button("Analyze voice & prepare reply", use_container_width=True):
+        reply = generate_recommendation(
+            transcript=transcript,
+            latest=latest,
+            monitoring_result=monitoring_result,
+            due_meds=due_meds,
+        )
+        st.session_state["fatigue_slider"] = reply["scores"]["fatigue"]
+        st.session_state["joint_pain_slider"] = reply["scores"]["joint_pain"]
+        st.session_state["skin_symptoms_slider"] = reply["scores"]["skin_symptoms"]
+        st.session_state["assistant_reply"] = reply
+        st.success("Reply prepared and sliders updated.")
+
+    fatigue = st.slider("Fatigue", 0, 10, 2, key="fatigue_slider")
+    joint_pain = st.slider("Joint pain", 0, 10, 1, key="joint_pain_slider")
+    skin_symptoms = st.slider("Skin symptoms", 0, 10, 1, key="skin_symptoms_slider")
+
+    reply = st.session_state.get("assistant_reply")
+    if reply:
+        st.markdown("**Assistant reply**")
+        st.caption(reply["summary"])
+        for item in reply["recommendations"]:
+            st.markdown(f"- {item}")
+        if reply["urgency"] == "urgent":
+            st.error("Urgent symptoms mentioned: seek immediate medical care.")
+        if st.button("Speak reply", use_container_width=True):
+            audio = synthesize_speech(format_reply(reply))
+            if audio:
+                st.audio(audio, format="audio/wav")
+            else:
+                st.error("Speech playback is unavailable. Install pyttsx3 and try again.")
 
     notes = st.text_area(
         "Additional notes",
         placeholder="Anything else you want to record...",
     )
 
-    if st.button(
-        "Save symptom entry",
-        use_container_width=True,
-    ):
-
-        result = evaluate_symptoms(
-            fatigue,
-            joint_pain,
-            skin_symptoms,
-        )
-
+    if st.button("Save symptom entry", use_container_width=True):
+        result = evaluate_symptoms(fatigue, joint_pain, skin_symptoms)
+        saved_reply = reply
+        if saved_reply is None and transcript.strip():
+            saved_reply = generate_recommendation(
+                transcript=transcript,
+                latest=latest,
+                monitoring_result=monitoring_result,
+                due_meds=due_meds,
+            )
         save_symptom(
             fatigue,
             joint_pain,
             skin_symptoms,
             notes,
             transcript,
+            format_reply(saved_reply) if saved_reply else "",
         )
-
         st.session_state["symptom_transcript"] = ""
-
+        st.session_state["assistant_reply"] = None
         st.success("Symptom entry saved.")
-
         for alert in result.get("alerts", []):
             st.warning(alert)
 
-
-# --------------------------------------------------
-# HERO SECTION
-# --------------------------------------------------
-
+source_label = str(latest.get("source", "unknown")).replace("_", " ") if latest else "no data yet"
 st.markdown(
     f"""
     <div class="hero">
         <h1>Lupus Guard</h1>
         <p>Smart monitoring and symptom awareness for everyday lupus care.</p>
         <div class="hero-meta">
-            Last updated: {datetime.now().strftime('%d %B %Y, %H:%M:%S')}
+            Last updated: {datetime.now().strftime('%d %B %Y, %H:%M:%S')} · Data: {source_label}
         </div>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
-
-# --------------------------------------------------
-# LIVE SENSOR OVERVIEW
-# --------------------------------------------------
+if due_meds:
+    names = ", ".join(med["name"] for med in due_meds[:4])
+    st.warning(f"Medication reminder: due now/soon — {names}. Go to the Medication page to record a dose.")
 
 top_left, top_right = st.columns([3, 1])
 
 with top_left:
-
     st.markdown(
         '<div class="section-title">Live sensor overview</div>',
         unsafe_allow_html=True,
     )
-
     st.markdown(
-        '<div class="section-sub">Simulated wearable readings for prototype monitoring.</div>',
+        '<div class="section-sub">Arduino serial readings, CSV replay, and clearly labelled demo data.</div>',
         unsafe_allow_html=True,
     )
 
 with top_right:
+    if st.button("Read latest data", use_container_width=True):
+        rows = reader.drain(limit=200)
+        if rows:
+            for row in rows:
+                add_reading(reading_to_app_row(row, ARDUINO_SOURCE), ARDUINO_SOURCE, row.get("alert"))
+            st.rerun()
+        else:
+            add_reading(simulate_real_reading(latest), DEMO_SOURCE)
+            st.rerun()
 
-    if st.button(
-        "Refresh simulated readings",
-        use_container_width=True,
-    ):
-
-        new_row = {
-            "Time": datetime.now(),
-            "Heart Rate": float(np.random.normal(75, 7)),
-            "HRV": float(np.random.normal(48, 6)),
-            "Temperature": float(np.random.normal(36.7, 0.2)),
-            "UV": float(np.random.uniform(0, 11)),
-            "Activity": int(np.random.randint(500, 5000)),
-        }
-
-        save_reading(new_row)
-
-        st.session_state.history = pd.concat(
-            [
-                st.session_state.history,
-                pd.DataFrame([new_row]),
-            ],
-            ignore_index=True,
-        )
-
-        st.rerun()
-
-
-# --------------------------------------------------
-# SENSOR METRIC CARDS
-# --------------------------------------------------
-
-metrics = [
-    ("Heart Rate", latest["Heart Rate"], "BPM", "Heart"),
-    ("HRV", latest["HRV"], "ms", "HRV"),
-    ("Skin Temperature", latest["Temperature"], "°C", "Temperature"),
-    ("UV Exposure", latest["UV"], "UV index", "UV"),
-    ("Activity", latest["Activity"], "steps", "Activity"),
-]
-
-cols = st.columns(5)
-
-for col, (label, value, unit, icon) in zip(cols, metrics):
-
-    with col:
-
-        st.markdown(
-            f"""
-            <div class="card">
-                <div class="metric-label">{label}</div>
-                <div class="metric-value">{value:.1f}</div>
-                <div class="metric-unit">{unit}</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-
-# --------------------------------------------------
-# MONITORING AND BASELINE
-# --------------------------------------------------
+if latest is None:
+    st.info("No readings yet. Connect the Arduino or add a real-format demo reading in the sidebar.")
+else:
+    metrics = [
+        ("Heart Rate", latest["Heart Rate"], "BPM"),
+        ("HRV", latest["HRV"], "ms"),
+        ("Skin Temperature", latest["Temperature"], "°C"),
+        ("UV Exposure", latest["UV"], "UV index"),
+        ("Activity", latest["Activity"], "steps"),
+    ]
+    cols = st.columns(5)
+    for col, (label, value, unit) in zip(cols, metrics):
+        with col:
+            st.markdown(
+                f"""
+                <div class="card">
+                    <div class="metric-label">{label}</div>
+                    <div class="metric-value">{float(value):.1f}</div>
+                    <div class="metric-unit">{unit}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
 
 main_left, main_right = st.columns([1.2, 1])
 
-
-# --------------------------------------------------
-# MONITORING & AWARENESS
-# --------------------------------------------------
-
 with main_left:
-
     with st.container(border=True):
-
         st.markdown(
             '<div class="section-title">Monitoring & awareness</div>',
             unsafe_allow_html=True,
         )
-
         st.markdown(
             '<div class="section-sub">Explainable prototype rules based on the latest reading and your baseline.</div>',
             unsafe_allow_html=True,
         )
-
-        baseline = None
-
-        if len(history) > 1:
-
-            previous = history.iloc[:-1]
-
-            baseline = {
-                "HRV": float(previous["HRV"].mean()),
-                "Temperature": float(previous["Temperature"].mean()),
-            }
-
-        monitoring_result = evaluate_reading(
-            latest.to_dict(),
-            baseline,
-        )
-
-        status = monitoring_result["status"]
-
-        st.markdown(
-            f'<span class="status-pill {status_class(status)}">{status}</span>',
-            unsafe_allow_html=True,
-        )
-
-        if monitoring_result["alerts"]:
-
-            for alert in monitoring_result["alerts"]:
-
-                msg = (
-                    f'{alert["category"]}: '
-                    f'{alert["message"]}'
-                )
-
-                if alert["level"] == "warning":
-                    st.warning(msg)
-                else:
-                    st.info(msg)
-
+        if monitoring_result is None:
+            st.info("Monitoring needs at least one sensor reading.")
         else:
-
-            st.success(
-                "No unusual signals detected by the prototype rules."
+            status = monitoring_result["status"]
+            st.markdown(
+                f'<span class="status-pill {status_class(status)}">{status}</span>',
+                unsafe_allow_html=True,
             )
-
-        for observation in monitoring_result["observations"]:
-            st.caption(observation)
-
+            if monitoring_result["alerts"]:
+                for alert in monitoring_result["alerts"]:
+                    msg = f'{alert["category"]}: {alert["message"]}'
+                    if alert["level"] == "warning":
+                        st.warning(msg)
+                    else:
+                        st.info(msg)
+            else:
+                st.success("No unusual signals detected by the prototype rules.")
+            for observation in monitoring_result["observations"]:
+                st.caption(observation)
         st.markdown(
             """
             <div class="small-note">
-                Prototype monitoring only. Thresholds are not clinically
-                validated and cannot diagnose or predict lupus flares.
+                Prototype monitoring only. Thresholds are configurable in Insights
+                and cannot diagnose or predict lupus flares.
             </div>
             """,
             unsafe_allow_html=True,
         )
 
-
-# --------------------------------------------------
-# PERSONAL BASELINE & QUICK SUMMARY
-# --------------------------------------------------
-
 with main_right:
-
     with st.container(border=True):
-
         st.markdown(
             '<div class="section-title">Personal baseline</div>',
             unsafe_allow_html=True,
         )
-
         st.markdown(
             '<div class="section-sub">Average from previous readings (used for comparison).</div>',
             unsafe_allow_html=True,
         )
-
         if baseline:
-
             b1, b2 = st.columns(2)
-
-            b1.metric(
-                "Avg HRV",
-                f"{baseline['HRV']:.1f} ms",
-            )
-
-            b2.metric(
-                "Avg Temp",
-                f"{baseline['Temperature']:.2f} °C",
-            )
-
+            b1.metric("Avg HRV", f"{baseline['HRV']:.1f} ms")
+            b2.metric("Avg Temp", f"{baseline['Temperature']:.2f} °C")
         else:
-
-            st.info(
-                "Baseline will appear after more readings are collected."
-            )
+            st.info("Baseline will appear after more readings are collected.")
 
         st.markdown(
             '<div class="section-title">Quick summary</div>',
             unsafe_allow_html=True,
         )
+        if latest is None:
+            st.info("Quick summary will appear after the first reading.")
+        else:
+            recent = history.tail(24)
+            s1, s2 = st.columns(2)
+            s1.metric("24-reading avg HR", f"{recent['Heart Rate'].mean():.1f} BPM")
+            s2.metric("24-reading max UV", f"{recent['UV'].max():.1f}")
 
-        recent = history.tail(24)
-
-        s1, s2 = st.columns(2)
-
-        s1.metric(
-            "24-reading avg HR",
-            f"{recent['Heart Rate'].mean():.1f} BPM",
+    with st.container(border=True):
+        st.markdown(
+            '<div class="section-title">Care actions</div>',
+            unsafe_allow_html=True,
         )
-
-        s2.metric(
-            "24-reading max UV",
-            f"{recent['UV'].max():.1f}",
+        st.markdown(
+            '<div class="section-sub">Reminders and suggested next steps.</div>',
+            unsafe_allow_html=True,
         )
+        if due_meds:
+            for med in due_meds:
+                st.markdown(
+                    f"<div class='action-item'><strong>{med['name']}</strong><br>"
+                    f"<span class='small-note'>Due around {med['due_at']} · "
+                    f"{med.get('dosage') or 'Dose not specified'}</span></div>",
+                    unsafe_allow_html=True,
+                )
+        else:
+            st.success("No medication reminders due right now.")
 
+        actions = []
+        for alert in (monitoring_result or {}).get("alerts", []):
+            if alert["category"] == "UV exposure":
+                actions.append("High UV detected: use sun protection and limit direct exposure.")
+            elif alert["category"] == "Heart rate":
+                actions.append("Heart rate is above your threshold: rest and recheck.")
+            elif alert["category"] == "HRV":
+                actions.append("HRV is below baseline: consider rest and hydration.")
+            elif alert["category"] == "Temperature":
+                actions.append("Temperature is above baseline: monitor how you feel and log symptoms.")
+        for action in actions[:4]:
+            st.markdown(f"- {action}")
 
-# --------------------------------------------------
-# HISTORICAL TRENDS
-# --------------------------------------------------
+        assistant_reply = st.session_state.get("assistant_reply")
+        if assistant_reply:
+            st.markdown("**Latest voice guidance**")
+            st.caption(assistant_reply["summary"])
+            for item in assistant_reply["recommendations"][:3]:
+                st.markdown(f"- {item}")
+        else:
+            st.markdown(
+                '<div class="small-note">Use the voice check-in in the sidebar to get spoken guidance.</div>',
+                unsafe_allow_html=True,
+            )
 
 with st.container(border=True):
-
     st.markdown(
         '<div class="section-title">Historical trends</div>',
         unsafe_allow_html=True,
     )
-
     st.markdown(
         '<div class="section-sub">Track how readings change over time.</div>',
         unsafe_allow_html=True,
     )
-
-    chart_options = {
-        "Heart Rate": ("BPM", "#0f766e"),
-        "HRV": ("ms", "#0891b2"),
-        "Temperature": ("°C", "#7c3aed"),
-        "UV": ("UV index", "#f59e0b"),
-        "Activity": ("steps", "#2563eb"),
-    }
-
-    selected = st.selectbox(
-        "Choose a measurement",
-        list(chart_options.keys()),
-    )
-
-    unit, color = chart_options[selected]
-
-    fig = go.Figure()
-
-    fig.add_trace(
-        go.Scatter(
-            x=history["Time"],
-            y=history[selected],
-            mode="lines+markers",
-            name=selected,
-            line=dict(
-                color=color,
-                width=3,
-            ),
-            marker=dict(
-                size=6,
-                color=color,
-            ),
-            fill="tozeroy",
-            fillcolor="rgba(15,118,110,0.08)",
+    if history.empty:
+        st.info("No historical readings to chart yet.")
+    else:
+        chart_options = {
+            "Heart Rate": ("BPM", "#0f766e"),
+            "HRV": ("ms", "#0891b2"),
+            "Temperature": ("°C", "#7c3aed"),
+            "UV": ("UV index", "#f59e0b"),
+            "Activity": ("steps", "#2563eb"),
+        }
+        selected = st.selectbox("Choose a measurement", list(chart_options.keys()))
+        unit, color = chart_options[selected]
+        fig = go.Figure()
+        fig.add_trace(
+            go.Scatter(
+                x=history["Time"],
+                y=history[selected],
+                mode="lines+markers",
+                name=selected,
+                line=dict(color=color, width=3),
+                marker=dict(size=6, color=color),
+                fill="tozeroy",
+                fillcolor="rgba(15,118,110,0.08)",
+            )
         )
-    )
-
-    fig.update_layout(
-        height=360,
-        template="plotly_white",
-        margin=dict(
-            l=20,
-            r=20,
-            t=20,
-            b=20,
-        ),
-        xaxis_title="Time",
-        yaxis_title=unit,
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)",
-        font=dict(
-            family="Manrope",
-            color="#475569",
-        ),
-    )
-
-    st.plotly_chart(
-        fig,
-        use_container_width=True,
-    )
-
-
-# --------------------------------------------------
-# SAVED SYMPTOM RECORDS
-# --------------------------------------------------
+        fig.update_layout(
+            height=360,
+            template="plotly_white",
+            margin=dict(l=20, r=20, t=20, b=20),
+            xaxis_title="Time",
+            yaxis_title=unit,
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            font=dict(family="Manrope", color="#475569"),
+        )
+        st.plotly_chart(fig, use_container_width=True)
 
 with st.container(border=True):
-
     st.markdown(
         '<div class="section-title">Saved symptom records</div>',
         unsafe_allow_html=True,
     )
-
     st.markdown(
-        '<div class="section-sub">Includes your voice transcript when provided.</div>',
+        '<div class="section-sub">Includes your voice transcript and assistant reply when provided.</div>',
         unsafe_allow_html=True,
     )
-
     symptoms = get_symptoms(limit=100)
-
     if symptoms:
-
         symptom_df = pd.DataFrame(symptoms)
-
         preferred = [
             "timestamp",
             "fatigue",
             "joint_pain",
             "skin_symptoms",
             "transcript",
+            "assistant_reply",
             "notes",
         ]
-
-        cols_order = (
-            [c for c in preferred if c in symptom_df.columns]
-            + [
-                c for c in symptom_df.columns
-                if c not in preferred
-            ]
-        )
-
-        st.dataframe(
-            symptom_df[cols_order],
-            use_container_width=True,
-            hide_index=True,
-        )
-
+        cols_order = [c for c in preferred if c in symptom_df.columns] + [
+            c for c in symptom_df.columns if c not in preferred
+        ]
+        st.dataframe(symptom_df[cols_order], use_container_width=True, hide_index=True)
     else:
-
-        st.info(
-            "No symptom records have been saved yet."
-        )
-
-
-# --------------------------------------------------
-# FOOTER
-# --------------------------------------------------
+        st.info("No symptom records have been saved yet.")
 
 st.markdown(
     """
@@ -944,7 +870,7 @@ st.markdown(
     ">
         <strong>Lupus Guard</strong>
         · Software prototype
-        · Simulated sensor data
+        · Arduino live and labelled demo data
         · For monitoring and awareness only, not medical diagnosis.
     </div>
     """,

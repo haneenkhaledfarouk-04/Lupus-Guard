@@ -4,3 +4,6 @@ numpy
 plotly
 faster-whisper==1.2.1
 av==18.1.1
+pyserial
+pyttsx3
+comtypes; platform_system == "Windows"

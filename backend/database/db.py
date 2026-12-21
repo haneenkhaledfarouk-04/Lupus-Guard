@@ -1,4 +1,5 @@
 ﻿import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -12,13 +13,25 @@ DEFAULT_SETTINGS = {
     "temp_delta": "0.8",
     "hrv_drop_ratio": "0.75",
     "reminder_window_minutes": "60",
+    "serial_port": "",
+    "baud_rate": "115200",
+    "data_source": "arduino",
+    "tts_enabled": "1",
 }
 
 
+@contextmanager
 def get_connection():
     connection = sqlite3.connect(DB_PATH)
     connection.row_factory = sqlite3.Row
-    return connection
+    try:
+        yield connection
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
 
 
 def _ensure_column(conn, table, column, definition):
@@ -40,6 +53,9 @@ def initialize_database():
                 activity INTEGER
             )
         """)
+        _ensure_column(conn, "sensor_readings", "source", "TEXT DEFAULT 'unknown'")
+        _ensure_column(conn, "sensor_readings", "device_alert", "INTEGER")
+        conn.execute("UPDATE sensor_readings SET source = 'unknown' WHERE source IS NULL")
 
         conn.execute("""
             CREATE TABLE IF NOT EXISTS symptom_entries (
@@ -52,6 +68,7 @@ def initialize_database():
             )
         """)
         _ensure_column(conn, "symptom_entries", "transcript", "TEXT")
+        _ensure_column(conn, "symptom_entries", "assistant_reply", "TEXT")
 
         conn.execute("""
             CREATE TABLE IF NOT EXISTS app_settings (
@@ -73,14 +90,15 @@ def initialize_database():
             conn.execute("ALTER TABLE symptom_entries ADD COLUMN transcript TEXT")
 
 
-def save_reading(reading):
+def save_reading(reading, source="unknown", device_alert=None):
     with get_connection() as conn:
         conn.execute("""
             INSERT INTO sensor_readings (
                 timestamp, heart_rate, hrv,
-                skin_temperature, uv_index, activity
+                skin_temperature, uv_index, activity,
+                source, device_alert
             )
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             reading.get("Time", datetime.now()).isoformat()
             if isinstance(reading.get("Time"), datetime)
@@ -89,25 +107,28 @@ def save_reading(reading):
             float(reading["HRV"]),
             float(reading["Temperature"]),
             float(reading["UV"]),
-            int(reading["Activity"])
+            int(reading["Activity"]),
+            source,
+            None if device_alert is None else int(device_alert)
         ))
 
 
-def save_symptom(fatigue, joint_pain, skin_symptoms, notes="", transcript=""):
+def save_symptom(fatigue, joint_pain, skin_symptoms, notes="", transcript="", assistant_reply=""):
     with get_connection() as conn:
         conn.execute("""
             INSERT INTO symptom_entries (
                 timestamp, fatigue, joint_pain,
-                skin_symptoms, notes, transcript
+                skin_symptoms, notes, transcript, assistant_reply
             )
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
         """, (
             datetime.now().isoformat(),
             fatigue,
             joint_pain,
             skin_symptoms,
             notes,
-            transcript
+            transcript,
+            assistant_reply
         ))
 
 
